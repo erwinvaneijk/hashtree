@@ -43,6 +43,9 @@ pub enum AppError {
 
     #[error(transparent)]
     Io(#[from] io::Error),
+
+    #[error("{0} files or directories could not be read and are missing from the manifest")]
+    IncompleteManifest(usize),
 }
 
 impl AppError {
@@ -64,6 +67,7 @@ impl AppError {
             Self::HashOutputFile { .. } => 11,
             Self::ThreadPool(_) => 12,
             Self::Io(_) => 13,
+            Self::IncompleteManifest(_) => 14,
         }
     }
 }
@@ -94,6 +98,7 @@ mod tests {
             },
             AppError::ThreadPool("no threads".to_string()),
             AppError::Io(io::Error::other("disk")),
+            AppError::IncompleteManifest(1),
         ];
 
         let codes: HashSet<u8> = errors.iter().map(AppError::exit_code).collect();

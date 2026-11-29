@@ -182,7 +182,7 @@ fn write_mode(command: &CreateCommand) -> AppResult<()> {
         return Err(AppError::OutputExists(command.output.clone()));
     }
 
-    let digests = generate_digests(
+    let (digests, failure_count) = generate_digests(
         &command.shared.paths,
         &command.shared.algorithms,
         !command.shared.single,
@@ -220,6 +220,9 @@ fn write_mode(command: &CreateCommand) -> AppResult<()> {
     writeln!(&mut stderr, "Generated with hashtree (rust) by {username}")?;
     pretty_print_result(&summary, &mut stderr, command.shared.encoding)?;
 
+    if failure_count > 0 {
+        return Err(AppError::IncompleteManifest(failure_count));
+    }
     Ok(())
 }
 
@@ -298,7 +301,7 @@ fn verify_mode(command: &VerifyCommand) -> AppResult<()> {
     )?;
     let mut listed_missing_paths: Vec<&String> = verification_index
         .keys()
-        .filter(|key| !verify_eval.verification_subset_keys.contains(*key))
+        .filter(|key| !verify_eval.verification_match_keys.contains(*key))
         .collect();
     listed_missing_paths.sort();
     for key in listed_missing_paths {
@@ -314,7 +317,6 @@ struct VerifyEval {
     measured_not_matching_count: usize,
     first_measured_difference_path: Option<String>,
     verification_match_keys: HashSet<String>,
-    verification_subset_keys: HashSet<String>,
     seen_missing_entries: Vec<(String, crate::model::DigestResult)>,
 }
 
@@ -343,7 +345,6 @@ fn evaluate_verification(
         measured_not_matching_count: 0,
         first_measured_difference_path: None,
         verification_match_keys: HashSet::with_capacity(verification_index.len()),
-        verification_subset_keys: HashSet::with_capacity(verification_index.len()),
         seen_missing_entries: Vec::new(),
     };
 
@@ -440,15 +441,8 @@ fn evaluate_verification(
 }
 
 fn apply_file_evaluation(verify_eval: &mut VerifyEval, evaluation: FileEvaluation) {
-    if evaluation.verification_matches {
-        verify_eval
-            .verification_match_keys
-            .insert(evaluation.key.clone());
-    }
-    if evaluation.verification_subset {
-        verify_eval
-            .verification_subset_keys
-            .insert(evaluation.key.clone());
+    if evaluation.matches {
+        verify_eval.verification_match_keys.insert(evaluation.key);
     }
     if let Some(path) = evaluation.measured_difference_path {
         verify_eval.measured_not_matching_count += 1;
@@ -464,8 +458,7 @@ fn apply_file_evaluation(verify_eval: &mut VerifyEval, evaluation: FileEvaluatio
 struct FileEvaluation {
     key: String,
     measured_difference_path: Option<String>,
-    verification_matches: bool,
-    verification_subset: bool,
+    matches: bool,
     seen_missing_entry: Option<(String, crate::model::DigestResult)>,
 }
 
@@ -490,42 +483,22 @@ fn evaluate_one_file(
     let key = normalized_path_string(path, ignore_case);
     let verification_entry = verification_index.get(&key);
 
-    let measured_matches = verification_entry
+    // `matches` compares only the algorithms both sides have, so it is symmetric.
+    let matches = verification_entry
         .map(|entry| digest.matches(entry.digests))
         .unwrap_or(false);
-    let measured_subset = verification_entry
-        .map(|entry| digest.equals_subset_of(entry.digests))
-        .unwrap_or(false);
-    let verification_matches = verification_entry
-        .map(|entry| entry.digests.matches(&digest))
-        .unwrap_or(false);
-    let verification_subset = verification_entry
-        .map(|entry| entry.digests.equals_subset_of(&digest))
-        .unwrap_or(false);
 
-    let mut path_string_cache: Option<String> = None;
-    let mut get_path_string = || {
-        path_string_cache
-            .get_or_insert_with(|| path.to_string_lossy().to_string())
-            .clone()
-    };
-
-    let measured_difference_path = if measured_matches {
-        None
+    let (measured_difference_path, seen_missing_entry) = if matches {
+        (None, None)
     } else {
-        Some(get_path_string())
-    };
-    let seen_missing_entry = if measured_subset {
-        None
-    } else {
-        Some((get_path_string(), digest))
+        let path_string = path.to_string_lossy().to_string();
+        (Some(path_string.clone()), Some((path_string, digest)))
     };
 
     Some(FileEvaluation {
         key,
         measured_difference_path,
-        verification_matches,
-        verification_subset,
+        matches,
         seen_missing_entry,
     })
 }

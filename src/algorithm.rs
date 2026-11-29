@@ -32,12 +32,11 @@ impl Algorithm {
         }
     }
 
+    /// Parse the label of an old-style digest line, such as `SHA-512`.
     pub fn from_oldstyle_prefix(prefix: &str) -> Option<Self> {
-        match prefix.trim().to_ascii_uppercase().as_str() {
-            "MD5" => Some(Self::Md5),
-            "SHA" | "SHA-1" => Some(Self::Sha1),
-            "SHA256" | "SHA-256" => Some(Self::Sha256),
-            _ => None,
+        match Self::from_name(prefix) {
+            Self::Other(_) => None,
+            known => Some(known),
         }
     }
 
@@ -125,6 +124,27 @@ mod tests {
         assert_eq!(Algorithm::Sha256.digest_length_bytes(), Some(32));
         assert_eq!(Algorithm::Sha3_384.digest_length_bytes(), Some(48));
         assert_eq!(Algorithm::Sha512.digest_length_bytes(), Some(64));
+    }
+
+    #[test]
+    fn every_oldstyle_label_is_read_back_as_the_same_algorithm() {
+        for algorithm in [
+            Algorithm::Md5,
+            Algorithm::Sha1,
+            Algorithm::Sha256,
+            Algorithm::Sha384,
+            Algorithm::Sha512,
+            Algorithm::Sha3_256,
+            Algorithm::Sha3_384,
+            Algorithm::Sha3_512,
+            Algorithm::Ripemd160,
+        ] {
+            assert_eq!(
+                Algorithm::from_oldstyle_prefix(&algorithm.oldstyle_label()),
+                Some(algorithm)
+            );
+        }
+        assert_eq!(Algorithm::from_oldstyle_prefix("WHIRLPOOL"), None);
     }
 
     #[test]

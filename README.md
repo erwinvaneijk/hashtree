@@ -135,6 +135,7 @@ apart from a problem running the tool:
 | 11 | The written manifest could not be hashed for the summary |
 | 12 | The worker thread pool could not be created |
 | 13 | Any other I/O error, such as an unreadable manifest or file |
+| 14 | The manifest was written, but some files or directories could not be read and are missing from it (`--verbose` names them) |
 
 ```bash
 hashtree verify -i hashes.json /path/to/dir

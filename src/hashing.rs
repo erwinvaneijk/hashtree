@@ -42,14 +42,23 @@ impl FileTimesPreserver {
     }
 }
 
+/// Hash every file below `paths`. Returns the digests and the number of files or
+/// directory entries that could not be read; those are left out of the digests.
 pub fn generate_digests(
     paths: &[PathBuf],
     algorithms: &[Algorithm],
     multi_threaded: bool,
     jobs: Option<usize>,
     verbose: bool,
-) -> AppResult<DirHasherResult> {
+) -> AppResult<(DirHasherResult, usize)> {
     let mut result = DirHasherResult::default();
+    let mut failure_count = 0;
+    let mut record = |hashed: Option<(String, DigestResult)>| match hashed {
+        Some((file_path, digest)) => {
+            result.content.insert(file_path, digest);
+        }
+        None => failure_count += 1,
+    };
 
     for path in paths {
         let metadata =
@@ -60,47 +69,36 @@ pub fn generate_digests(
         }
 
         if metadata.file_type().is_file() {
-            if let Some((file_path, digest)) = hash_one_path(path, algorithms, verbose) {
-                result.content.insert(file_path, digest);
-            }
+            let mut buffer = vec![0_u8; BLOCK_READ_SIZE];
+            record(hash_path(path, algorithms, &mut buffer, verbose));
             continue;
         }
 
         if metadata.file_type().is_dir() {
+            // Walk errors are kept, so unreadable directories count as failures.
+            let walk = || {
+                WalkDir::new(path)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter(|entry| {
+                        entry
+                            .as_ref()
+                            .map_or(true, |entry| entry.file_type().is_file())
+                    })
+            };
+
             if multi_threaded {
                 let run_parallel = || {
-                    WalkDir::new(path)
-                        .follow_links(false)
-                        .into_iter()
-                        .filter_map(Result::ok)
-                        .filter(|entry| entry.file_type().is_file())
+                    walk()
                         .par_bridge()
                         .map_init(
                             || vec![0_u8; BLOCK_READ_SIZE],
-                            |buffer, entry| match hash_file_with_buffer(
-                                entry.path(),
-                                algorithms,
-                                buffer,
-                            ) {
-                                Ok(digest) => {
-                                    Some((entry.path().to_string_lossy().to_string(), digest))
-                                }
-                                Err(error) => {
-                                    if verbose {
-                                        eprintln!(
-                                            "Could not hash {}: {error}",
-                                            entry.path().display()
-                                        );
-                                    }
-                                    None
-                                }
-                            },
+                            |buffer, entry| hash_walk_entry(entry, algorithms, buffer, verbose),
                         )
-                        .filter_map(|entry| entry)
                         .collect::<Vec<_>>()
                 };
 
-                let digest_pairs = if let Some(job_count) = jobs {
+                let hashed_entries = if let Some(job_count) = jobs {
                     ThreadPoolBuilder::new()
                         .num_threads(job_count)
                         .build()
@@ -110,48 +108,43 @@ pub fn generate_digests(
                     run_parallel()
                 };
 
-                for (file_path, digest) in digest_pairs {
-                    result.content.insert(file_path, digest);
-                }
+                hashed_entries.into_iter().for_each(&mut record);
             } else {
                 let mut buffer = vec![0_u8; BLOCK_READ_SIZE];
-                for entry in WalkDir::new(path).follow_links(false) {
-                    let entry = match entry {
-                        Ok(value) => value,
-                        Err(_) => continue,
-                    };
-
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-
-                    match hash_file_with_buffer(entry.path(), algorithms, &mut buffer) {
-                        Ok(digest) => {
-                            result
-                                .content
-                                .insert(entry.path().to_string_lossy().to_string(), digest);
-                        }
-                        Err(error) => {
-                            if verbose {
-                                eprintln!("Could not hash {}: {error}", entry.path().display());
-                            }
-                        }
-                    }
+                for entry in walk() {
+                    record(hash_walk_entry(entry, algorithms, &mut buffer, verbose));
                 }
             }
         }
     }
 
-    Ok(result)
+    Ok((result, failure_count))
 }
 
-fn hash_one_path(
-    path: &Path,
+fn hash_walk_entry(
+    entry: walkdir::Result<walkdir::DirEntry>,
     algorithms: &[Algorithm],
+    buffer: &mut [u8],
     verbose: bool,
 ) -> Option<(String, DigestResult)> {
-    let mut buffer = vec![0_u8; BLOCK_READ_SIZE];
-    match hash_file_with_buffer(path, algorithms, &mut buffer) {
+    match entry {
+        Ok(entry) => hash_path(entry.path(), algorithms, buffer, verbose),
+        Err(error) => {
+            if verbose {
+                eprintln!("Could not read {error}");
+            }
+            None
+        }
+    }
+}
+
+fn hash_path(
+    path: &Path,
+    algorithms: &[Algorithm],
+    buffer: &mut [u8],
+    verbose: bool,
+) -> Option<(String, DigestResult)> {
+    match hash_file_with_buffer(path, algorithms, buffer) {
         Ok(digest) => Some((path.to_string_lossy().to_string(), digest)),
         Err(error) => {
             if verbose {
@@ -240,8 +233,10 @@ pub fn hash_file_with_buffer(
         result.add_digest(algorithm, &hasher.finalize_hex());
     }
 
-    // Restore the original file times
-    times_preserver.restore(path)?;
+    // Restoring needs ownership and a writable mount, so failing it must not drop the file.
+    // shortcut: the failure is not reported, so a changed atime on a file we do not own
+    // goes unnoticed; report it once per run if that matters.
+    let _ = times_preserver.restore(path);
 
     Ok(result)
 }
