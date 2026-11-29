@@ -488,6 +488,101 @@ fn unknown_argument_exits_with_code_2() {
     hashtree().arg("create").arg("--md2").assert().code(2);
 }
 
+#[test]
+fn old_style_roundtrip_passes_with_all_algorithms() {
+    let (temp, tree_dir) = copy_fixture_tree();
+    let manifest = temp.path().join("hashes-old.txt");
+
+    hashtree()
+        .args(["create", "-s", "old", "--all", "-o"])
+        .arg(&manifest)
+        .arg(&tree_dir)
+        .assert()
+        .success();
+
+    hashtree()
+        .args(["verify", "-s", "old", "--sha-512", "-i"])
+        .arg(&manifest)
+        .arg(&tree_dir)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("*** PASSED VERIFICATION ***"));
+}
+
+#[test]
+fn verify_report_lists_only_changed_files_when_manifest_has_more_algorithms() {
+    let (temp, tree_dir) = copy_fixture_tree();
+    let manifest = temp.path().join("hashes.json");
+    hashtree()
+        .args(["create", "--md5", "--sha-256", "-o"])
+        .arg(&manifest)
+        .arg(&tree_dir)
+        .assert()
+        .success();
+    fs::write(tree_dir.join("alpha.txt"), "changed\n").expect("should change a file");
+
+    verify(&manifest, &tree_dir)
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("alpha.txt"))
+        .stdout(predicate::str::contains("beta.txt").not())
+        .stdout(predicate::str::contains("gamma.txt").not());
+}
+
+#[cfg(unix)]
+#[test]
+fn create_exits_14_when_a_file_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (temp, tree_dir) = copy_fixture_tree();
+    let unreadable = tree_dir.join("unreadable.txt");
+    fs::write(&unreadable, "secret\n").expect("should write a file");
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))
+        .expect("should change permissions");
+    if fs::read(&unreadable).is_ok() {
+        return; // running as root: every file is readable
+    }
+
+    hashtree()
+        .arg("create")
+        .arg("-o")
+        .arg(temp.path().join("hashes.json"))
+        .arg(&tree_dir)
+        .assert()
+        .code(14)
+        .stderr(predicate::str::contains(
+            "1 files or directories could not be read",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn create_hashes_readable_files_owned_by_someone_else() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().expect("temp dir creation should succeed");
+    let own_file = temp.path().join("own.txt");
+    fs::write(&own_file, "mine\n").expect("should write a file");
+    let foreign = Path::new("/etc/hosts");
+    let (Ok(own), Ok(other)) = (fs::metadata(&own_file), fs::metadata(foreign)) else {
+        return;
+    };
+    if own.uid() == other.uid() || fs::read(foreign).is_err() {
+        return; // needs a readable file whose times we may not set
+    }
+
+    let manifest = temp.path().join("hashes.json");
+    hashtree()
+        .arg("create")
+        .arg("-o")
+        .arg(&manifest)
+        .arg(foreign)
+        .assert()
+        .success();
+    let written = fs::read_to_string(&manifest).expect("manifest should be readable");
+    assert!(written.contains("/etc/hosts"), "got: {written}");
+}
+
 fn hashtree() -> Command {
     Command::cargo_bin("hashtree").expect("binary should build")
 }
