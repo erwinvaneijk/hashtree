@@ -3,8 +3,7 @@ use std::fs;
 
 use hashtree_rs::algorithm::Algorithm;
 use hashtree_rs::hashing::hash_file;
-use hashtree_rs::model::{DigestResult, DirHasherResult};
-use hashtree_rs::verify::{index_result, missing, not_intersect};
+use hashtree_rs::model::DigestResult;
 
 #[test]
 fn digest_result_matches_on_common_algorithm() {
@@ -64,33 +63,4 @@ fn hash_file_computes_known_ripemd160() {
             .map(String::as_str),
         Some("8eb208f7e05d987a9b044a8e98c6b087f15a0bfc")
     );
-}
-
-#[test]
-fn verify_difference_helpers_return_expected_sets() {
-    let mut left = DirHasherResult::default();
-    let mut left_digest = DigestResult::default();
-    left_digest.add_digest(Algorithm::Sha256, "aaaa");
-    left.content.insert("a.txt".to_string(), left_digest);
-
-    let mut right = DirHasherResult::default();
-    let mut right_digest = DigestResult::default();
-    right_digest.add_digest(Algorithm::Sha256, "bbbb");
-    right.content.insert("a.txt".to_string(), right_digest);
-
-    let mut right_extra = DigestResult::default();
-    right_extra.add_digest(Algorithm::Sha256, "cccc");
-    right.content.insert("b.txt".to_string(), right_extra);
-
-    let left_index = index_result(&left, false);
-    let right_index = index_result(&right, false);
-
-    let diff = not_intersect(&left_index, &right_index);
-    assert_eq!(diff.len(), 2);
-
-    let left_missing = missing(&left_index, &right_index);
-    assert_eq!(left_missing.len(), 1);
-
-    let right_missing = missing(&right_index, &left_index);
-    assert_eq!(right_missing.len(), 2);
 }

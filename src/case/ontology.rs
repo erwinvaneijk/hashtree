@@ -38,12 +38,6 @@ pub struct CaseFile {
     pub file_path: String,
     /// File name (basename)
     pub file_name: String,
-    /// Last modified time
-    pub modified_time: Option<SystemTime>,
-    /// Last accessed time
-    pub accessed_time: Option<SystemTime>,
-    /// Creation/birth time
-    pub creation_time: Option<SystemTime>,
     /// Collection of hashes for this file
     pub hashes: Vec<CaseHash>,
 }
@@ -58,16 +52,8 @@ impl CaseFile {
             id: id.into(),
             file_path: file_path.into(),
             file_name: file_name.into(),
-            modified_time: None,
-            accessed_time: None,
-            creation_time: None,
             hashes: Vec::new(),
         }
-    }
-
-    pub fn with_hash(mut self, hash: CaseHash) -> Self {
-        self.hashes.push(hash);
-        self
     }
 }
 
@@ -140,8 +126,6 @@ pub struct CasePerson {
     pub id: String,
     /// Full name
     pub name: String,
-    /// Given name (optional)
-    pub given_name: Option<String>,
 }
 
 impl CasePerson {
@@ -149,13 +133,7 @@ impl CasePerson {
         Self {
             id: id.into(),
             name: name.into(),
-            given_name: None,
         }
-    }
-
-    pub fn with_given_name(mut self, given_name: impl Into<String>) -> Self {
-        self.given_name = Some(given_name.into());
-        self
     }
 }
 

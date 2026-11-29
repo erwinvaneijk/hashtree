@@ -42,15 +42,20 @@ impl FileTimesPreserver {
     }
 }
 
-/// Hash every file below `paths`. Returns the digests and the number of files or
-/// directory entries that could not be read; those are left out of the digests.
+/// Hash every file below `paths`, on `jobs` threads or on rayon's global pool.
+/// Returns the digests and the number of files or directory entries that could
+/// not be read; those are left out of the digests.
 pub fn generate_digests(
     paths: &[PathBuf],
     algorithms: &[Algorithm],
-    multi_threaded: bool,
     jobs: Option<usize>,
     verbose: bool,
 ) -> AppResult<(DirHasherResult, usize)> {
+    let pool = jobs
+        .map(|job_count| ThreadPoolBuilder::new().num_threads(job_count).build())
+        .transpose()
+        .map_err(|error| AppError::ThreadPool(error.to_string()))?;
+
     let mut result = DirHasherResult::default();
     let mut failure_count = 0;
     let mut record = |hashed: Option<(String, DigestResult)>| match hashed {
@@ -76,7 +81,7 @@ pub fn generate_digests(
 
         if metadata.file_type().is_dir() {
             // Walk errors are kept, so unreadable directories count as failures.
-            let walk = || {
+            let run = || {
                 WalkDir::new(path)
                     .follow_links(false)
                     .into_iter()
@@ -85,36 +90,18 @@ pub fn generate_digests(
                             .as_ref()
                             .map_or(true, |entry| entry.file_type().is_file())
                     })
+                    .par_bridge()
+                    .map_init(
+                        || vec![0_u8; BLOCK_READ_SIZE],
+                        |buffer, entry| hash_walk_entry(entry, algorithms, buffer, verbose),
+                    )
+                    .collect::<Vec<_>>()
             };
-
-            if multi_threaded {
-                let run_parallel = || {
-                    walk()
-                        .par_bridge()
-                        .map_init(
-                            || vec![0_u8; BLOCK_READ_SIZE],
-                            |buffer, entry| hash_walk_entry(entry, algorithms, buffer, verbose),
-                        )
-                        .collect::<Vec<_>>()
-                };
-
-                let hashed_entries = if let Some(job_count) = jobs {
-                    ThreadPoolBuilder::new()
-                        .num_threads(job_count)
-                        .build()
-                        .map_err(|error| AppError::ThreadPool(error.to_string()))?
-                        .install(run_parallel)
-                } else {
-                    run_parallel()
-                };
-
-                hashed_entries.into_iter().for_each(&mut record);
-            } else {
-                let mut buffer = vec![0_u8; BLOCK_READ_SIZE];
-                for entry in walk() {
-                    record(hash_walk_entry(entry, algorithms, &mut buffer, verbose));
-                }
-            }
+            let hashed_entries = match &pool {
+                Some(pool) => pool.install(run),
+                None => run(),
+            };
+            hashed_entries.into_iter().for_each(&mut record);
         }
     }
 
@@ -153,49 +140,6 @@ fn hash_path(
             None
         }
     }
-}
-
-pub fn collect_files(paths: &[PathBuf]) -> AppResult<Vec<PathBuf>> {
-    let mut files = Vec::new();
-
-    for path in paths {
-        let metadata =
-            fs::symlink_metadata(path).map_err(|_| AppError::FileDoesNotExist(path.clone()))?;
-
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-
-        if metadata.file_type().is_file() {
-            files.push(path.clone());
-            continue;
-        }
-
-        if metadata.file_type().is_dir() {
-            for entry in WalkDir::new(path).follow_links(false) {
-                let entry = match entry {
-                    Ok(value) => value,
-                    Err(_) => continue,
-                };
-
-                if entry.file_type().is_symlink() {
-                    continue;
-                }
-
-                if entry.file_type().is_file() {
-                    files.push(entry.path().to_path_buf());
-                }
-            }
-        }
-    }
-
-    Ok(files)
-}
-
-pub fn is_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|metadata| metadata.file_type().is_symlink())
-        .unwrap_or(false)
 }
 
 pub fn hash_file(path: &Path, algorithms: &[Algorithm]) -> io::Result<DigestResult> {
