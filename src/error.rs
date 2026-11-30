@@ -46,6 +46,9 @@ pub enum AppError {
 
     #[error("{0} files or directories could not be read and are missing from the manifest")]
     IncompleteManifest(usize),
+
+    #[error("The old style cannot store path {0:?}; use another --style")]
+    UnstorableOldStylePath(String),
 }
 
 impl AppError {
@@ -68,6 +71,7 @@ impl AppError {
             Self::ThreadPool(_) => 12,
             Self::Io(_) => 13,
             Self::IncompleteManifest(_) => 14,
+            Self::UnstorableOldStylePath(_) => 15,
         }
     }
 }
@@ -99,6 +103,7 @@ mod tests {
             AppError::ThreadPool("no threads".to_string()),
             AppError::Io(io::Error::other("disk")),
             AppError::IncompleteManifest(1),
+            AppError::UnstorableOldStylePath("\tx".to_string()),
         ];
 
         let codes: HashSet<u8> = errors.iter().map(AppError::exit_code).collect();

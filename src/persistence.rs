@@ -57,6 +57,11 @@ fn persist_oldstyle(
     result: &DirHasherResult,
     encoding: DigestEncoding,
 ) -> AppResult<()> {
+    // Checked before creating the file, so a refused path leaves no half-written manifest.
+    if let Some(bad_path) = result.content.keys().find(|key| !oldstyle_can_store(key)) {
+        return Err(AppError::UnstorableOldStylePath(bad_path.clone()));
+    }
+
     let mut file = File::create(path)?;
     writeln!(
         &mut file,
@@ -77,6 +82,14 @@ fn persist_oldstyle(
     }
 
     Ok(())
+}
+
+/// The reader takes a line starting with a tab as a digest, skips blank lines and
+/// strips line endings, so such paths would not read back as written.
+fn oldstyle_can_store(file_path: &str) -> bool {
+    !file_path.starts_with('\t')
+        && !file_path.contains(['\n', '\r'])
+        && !file_path.trim().is_empty()
 }
 
 fn load_oldstyle(path: &Path) -> AppResult<DirHasherResult> {
@@ -148,7 +161,7 @@ mod tests {
     use crate::model::{DigestResult, DirHasherResult};
     use crate::style::PersistenceStyle;
 
-    use super::{load_result, persist_result};
+    use super::{load_result, oldstyle_can_store, persist_result};
 
     const SHA256_HEX: &str = "a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e";
     const SHA256_BASE64: &str = "pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4=";
@@ -262,5 +275,35 @@ mod tests {
         let reloaded =
             load_result(&file_path, PersistenceStyle::Case).expect("manifest should load");
         assert_eq!(reloaded.content, result.content);
+    }
+
+    #[test]
+    fn oldstyle_refuses_paths_it_cannot_read_back() {
+        for bad_path in ["\tx", "a\nb", "a\r", " "] {
+            assert!(
+                !oldstyle_can_store(bad_path),
+                "{bad_path:?} should be refused"
+            );
+        }
+        assert!(oldstyle_can_store("dir/a\tb c.txt"));
+
+        let temp = TempDir::new().expect("temp directory should be created");
+        let output = temp.path().join("oldstyle.txt");
+        let mut result = DirHasherResult::default();
+        result
+            .content
+            .insert("\tx".to_string(), DigestResult::default());
+
+        let error = persist_result(
+            &output,
+            PersistenceStyle::OldStyle,
+            &result,
+            false,
+            DigestEncoding::Hex,
+        )
+        .expect_err("a path starting with a tab should be refused");
+
+        assert_eq!(error.exit_code(), 15);
+        assert!(!output.exists(), "no manifest should be written");
     }
 }
