@@ -66,16 +66,6 @@ impl DigestResult {
         found_common
     }
 
-    pub fn equals_subset_of(&self, other: &Self) -> bool {
-        self.digests
-            .iter()
-            .all(|(algorithm, hex_digest)| other.digests.get(algorithm) == Some(hex_digest))
-    }
-
-    pub fn algorithms(&self) -> Vec<String> {
-        self.digests.keys().map(ToString::to_string).collect()
-    }
-
     pub fn algorithms_enum(&self) -> Vec<Algorithm> {
         self.digests.keys().cloned().collect()
     }
@@ -190,11 +180,3 @@ impl Serialize for EncodedContent<'_> {
         map.end()
     }
 }
-
-#[derive(Debug, Clone)]
-pub struct IndexedEntry {
-    pub path: String,
-    pub digests: DigestResult,
-}
-
-pub type IndexedResult = HashMap<String, IndexedEntry>;

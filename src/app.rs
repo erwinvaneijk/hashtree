@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: EUPL-1.2
 use std::collections::BTreeSet;
 use std::collections::HashSet;
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use chrono::Local;
-use rayon::ThreadPoolBuilder;
-use rayon::iter::ParallelBridge;
-use rayon::prelude::*;
-use walkdir::WalkDir;
 
 use crate::algorithm::Algorithm;
 use crate::cli::{
@@ -18,7 +13,7 @@ use crate::cli::{
 };
 use crate::encoding::DigestEncoding;
 use crate::error::{AppError, AppResult};
-use crate::hashing::{generate_digests, hash_file, hash_file_with_buffer};
+use crate::hashing::{generate_digests, hash_file};
 use crate::model::DirHasherResult;
 use crate::persistence::{load_result, persist_result};
 use crate::report::{pretty_print_result, print_digest_entry};
@@ -33,7 +28,6 @@ struct SharedCommandOptions {
     algorithms: Vec<Algorithm>,
     encoding: DigestEncoding,
     verbose: bool,
-    single: bool,
     jobs: Option<usize>,
     paths: Vec<PathBuf>,
 }
@@ -100,8 +94,8 @@ fn resolve_common(common: CommonArgs) -> AppResult<SharedCommandOptions> {
         algorithms,
         encoding: DigestEncoding::from_base64_flag(common.base64),
         verbose: common.verbose,
-        single: common.single,
-        jobs: common.jobs,
+        // --single is a pool of one thread.
+        jobs: if common.single { Some(1) } else { common.jobs },
         paths: common.paths,
     })
 }
@@ -185,7 +179,6 @@ fn write_mode(command: &CreateCommand) -> AppResult<()> {
     let (digests, failure_count) = generate_digests(
         &command.shared.paths,
         &command.shared.algorithms,
-        !command.shared.single,
         command.shared.jobs,
         command.shared.verbose,
     )?;
@@ -234,20 +227,18 @@ fn verify_mode(command: &VerifyCommand) -> AppResult<()> {
     let verification = load_result(&command.input, command.shared.style)?;
     let verification_index = index_result_refs(&verification, command.ignore_case);
 
-    let verify_eval = evaluate_verification(
+    // Files that cannot be read are left out, so they are reported as missing below.
+    let (measured, _failure_count) = generate_digests(
         &command.shared.paths,
         &command.shared.algorithms,
-        !command.shared.single,
         command.shared.jobs,
         command.shared.verbose,
-        command.ignore_case,
-        &verification_index,
     )?;
+    let verify_eval = evaluate_verification(measured, command.ignore_case, &verification_index);
 
     let verification_not_matching_count =
         verification_index.len() - verify_eval.verification_match_keys.len();
-    let difference_count =
-        verify_eval.measured_not_matching_count + verification_not_matching_count;
+    let difference_count = verify_eval.seen_missing_entries.len() + verification_not_matching_count;
 
     let mut out = io::stdout().lock();
     writeln!(out, "*** {} ***", Local::now().to_rfc2822())?;
@@ -314,9 +305,8 @@ fn verify_mode(command: &VerifyCommand) -> AppResult<()> {
 }
 
 struct VerifyEval {
-    measured_not_matching_count: usize,
-    first_measured_difference_path: Option<String>,
     verification_match_keys: HashSet<String>,
+    /// Measured files that do not match their manifest entry, or have none.
     seen_missing_entries: Vec<(String, crate::model::DigestResult)>,
 }
 
@@ -332,175 +322,31 @@ impl VerifyEval {
     }
 }
 
+/// Split the measured digests into manifest keys that match and files that do not.
 fn evaluate_verification(
-    paths: &[PathBuf],
-    algorithms: &[Algorithm],
-    multi_threaded: bool,
-    jobs: Option<usize>,
-    verbose: bool,
+    measured: DirHasherResult,
     ignore_case: bool,
     verification_index: &crate::verify::IndexedRefResult<'_>,
-) -> AppResult<VerifyEval> {
+) -> VerifyEval {
     let mut verify_eval = VerifyEval {
-        measured_not_matching_count: 0,
-        first_measured_difference_path: None,
         verification_match_keys: HashSet::with_capacity(verification_index.len()),
         seen_missing_entries: Vec::new(),
     };
 
-    for root_path in paths {
-        let metadata = fs::symlink_metadata(root_path)
-            .map_err(|_| AppError::FileDoesNotExist(root_path.clone()))?;
-
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-
-        if metadata.file_type().is_file() {
-            let mut buffer = vec![0_u8; crate::BLOCK_READ_SIZE];
-            if let Some(evaluation) = evaluate_one_file(
-                root_path,
-                algorithms,
-                &mut buffer,
-                ignore_case,
-                verification_index,
-                verbose,
-            ) {
-                apply_file_evaluation(&mut verify_eval, evaluation);
-            }
-            continue;
-        }
-
-        if metadata.file_type().is_dir() {
-            if multi_threaded {
-                let evaluate_parallel = || {
-                    WalkDir::new(root_path)
-                        .follow_links(false)
-                        .into_iter()
-                        .filter_map(Result::ok)
-                        .filter(|entry| entry.file_type().is_file())
-                        .par_bridge()
-                        .map_init(
-                            || vec![0_u8; crate::BLOCK_READ_SIZE],
-                            |buffer, entry| {
-                                evaluate_one_file(
-                                    entry.path(),
-                                    algorithms,
-                                    buffer,
-                                    ignore_case,
-                                    verification_index,
-                                    verbose,
-                                )
-                            },
-                        )
-                        .filter_map(|entry| entry)
-                        .collect::<Vec<_>>()
-                };
-
-                let evaluations = if let Some(job_count) = jobs {
-                    ThreadPoolBuilder::new()
-                        .num_threads(job_count)
-                        .build()
-                        .map_err(|error| AppError::ThreadPool(error.to_string()))?
-                        .install(evaluate_parallel)
-                } else {
-                    evaluate_parallel()
-                };
-
-                for evaluation in evaluations {
-                    apply_file_evaluation(&mut verify_eval, evaluation);
-                }
-            } else {
-                let mut buffer = vec![0_u8; crate::BLOCK_READ_SIZE];
-                for entry in WalkDir::new(root_path).follow_links(false) {
-                    let entry = match entry {
-                        Ok(value) => value,
-                        Err(_) => continue,
-                    };
-
-                    if !entry.file_type().is_file() {
-                        continue;
-                    }
-
-                    if let Some(evaluation) = evaluate_one_file(
-                        entry.path(),
-                        algorithms,
-                        &mut buffer,
-                        ignore_case,
-                        verification_index,
-                        verbose,
-                    ) {
-                        apply_file_evaluation(&mut verify_eval, evaluation);
-                    }
-                }
-            }
+    for (path, digest) in measured.content {
+        let key = normalized_path_string(Path::new(&path), ignore_case);
+        // `matches` compares only the algorithms both sides have, so it is symmetric.
+        let matches = verification_index
+            .get(&key)
+            .is_some_and(|entry| digest.matches(entry.digests));
+        if matches {
+            verify_eval.verification_match_keys.insert(key);
+        } else {
+            verify_eval.seen_missing_entries.push((path, digest));
         }
     }
 
-    Ok(verify_eval)
-}
-
-fn apply_file_evaluation(verify_eval: &mut VerifyEval, evaluation: FileEvaluation) {
-    if evaluation.matches {
-        verify_eval.verification_match_keys.insert(evaluation.key);
-    }
-    if let Some(path) = evaluation.measured_difference_path {
-        verify_eval.measured_not_matching_count += 1;
-        if verify_eval.first_measured_difference_path.is_none() {
-            verify_eval.first_measured_difference_path = Some(path);
-        }
-    }
-    if let Some(entry) = evaluation.seen_missing_entry {
-        verify_eval.seen_missing_entries.push(entry);
-    }
-}
-
-struct FileEvaluation {
-    key: String,
-    measured_difference_path: Option<String>,
-    matches: bool,
-    seen_missing_entry: Option<(String, crate::model::DigestResult)>,
-}
-
-fn evaluate_one_file(
-    path: &Path,
-    algorithms: &[Algorithm],
-    buffer: &mut [u8],
-    ignore_case: bool,
-    verification_index: &crate::verify::IndexedRefResult<'_>,
-    verbose: bool,
-) -> Option<FileEvaluation> {
-    let digest = match hash_file_with_buffer(path, algorithms, buffer) {
-        Ok(digest) => digest,
-        Err(error) => {
-            if verbose {
-                eprintln!("Could not hash {}: {error}", path.display());
-            }
-            return None;
-        }
-    };
-
-    let key = normalized_path_string(path, ignore_case);
-    let verification_entry = verification_index.get(&key);
-
-    // `matches` compares only the algorithms both sides have, so it is symmetric.
-    let matches = verification_entry
-        .map(|entry| digest.matches(entry.digests))
-        .unwrap_or(false);
-
-    let (measured_difference_path, seen_missing_entry) = if matches {
-        (None, None)
-    } else {
-        let path_string = path.to_string_lossy().to_string();
-        (Some(path_string.clone()), Some((path_string, digest)))
-    };
-
-    Some(FileEvaluation {
-        key,
-        measured_difference_path,
-        matches,
-        seen_missing_entry,
-    })
+    verify_eval
 }
 
 fn single_difference_path(
@@ -509,10 +355,13 @@ fn single_difference_path(
     verification_not_matching_count: usize,
 ) -> Option<String> {
     match (
-        verify_eval.measured_not_matching_count,
+        verify_eval.seen_missing_entries.len(),
         verification_not_matching_count,
     ) {
-        (1, 0) => verify_eval.first_measured_difference_path.clone(),
+        (1, 0) => verify_eval
+            .seen_missing_entries
+            .first()
+            .map(|(path, _)| path.clone()),
         (0, 1) => verification_index.iter().find_map(|(key, entry)| {
             (!verify_eval.verification_match_keys.contains(key)).then(|| entry.path.to_string())
         }),

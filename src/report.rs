@@ -3,18 +3,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use crate::encoding::DigestEncoding;
-use crate::model::{DigestResult, DirHasherResult, IndexedResult};
-
-pub fn print_missing_entries(
-    entries: &IndexedResult,
-    out: &mut dyn Write,
-    encoding: DigestEncoding,
-) -> io::Result<()> {
-    for entry in entries.values() {
-        print_digest_entry(&entry.path, &entry.digests, out, encoding)?;
-    }
-    Ok(())
-}
+use crate::model::{DigestResult, DirHasherResult};
 
 pub fn print_digest_entry(
     path: &str,

@@ -141,8 +141,7 @@ fn generate_digests_preserves_file_times_in_directory() {
     let _result = generate_digests(
         &[temp.path().to_path_buf()],
         &[Algorithm::Sha256],
-        false, // single threaded
-        None,
+        Some(1), // single threaded
         false,
     )
     .expect("generate_digests should succeed");
@@ -191,8 +190,7 @@ fn generate_digests_preserves_file_times_multithreaded() {
     let _result = generate_digests(
         &[temp.path().to_path_buf()],
         &[Algorithm::Sha256],
-        true, // multi-threaded
-        None,
+        None, // multi-threaded
         false,
     )
     .expect("generate_digests should succeed");

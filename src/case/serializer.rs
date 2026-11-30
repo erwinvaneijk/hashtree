@@ -57,21 +57,6 @@ pub fn serialize_file(file: &CaseFile) -> Value {
         Value::String(file.file_path.clone()),
     );
 
-    if let Some(modified) = file.modified_time {
-        file_facet.insert("observable:modifiedTime".to_string(), format_time(modified));
-    }
-
-    if let Some(accessed) = file.accessed_time {
-        file_facet.insert("observable:accessedTime".to_string(), format_time(accessed));
-    }
-
-    if let Some(created) = file.creation_time {
-        file_facet.insert(
-            "observable:observableCreatedTime".to_string(),
-            format_time(created),
-        );
-    }
-
     let mut facets = vec![Value::Object(file_facet)];
 
     if !file.hashes.is_empty() {
@@ -131,13 +116,6 @@ pub fn serialize_person(person: &CasePerson) -> Value {
     );
     obj.insert("core:name".to_string(), Value::String(person.name.clone()));
 
-    if let Some(given_name) = &person.given_name {
-        obj.insert(
-            "identity:givenName".to_string(),
-            Value::String(given_name.clone()),
-        );
-    }
-
     Value::Object(obj)
 }
 
@@ -186,8 +164,8 @@ mod tests {
 
     #[test]
     fn serialize_file_puts_path_and_hashes_in_facets() {
-        let file = CaseFile::new("file-1", "/path/to/file.txt", "file.txt")
-            .with_hash(CaseHash::new("SHA256", "abc123"));
+        let mut file = CaseFile::new("file-1", "/path/to/file.txt", "file.txt");
+        file.hashes.push(CaseHash::new("SHA256", "abc123"));
         let json = serialize_file(&file);
 
         assert_eq!(json.get("@id").and_then(Value::as_str), Some("file-1"));
@@ -239,27 +217,6 @@ mod tests {
     }
 
     #[test]
-    fn serialize_file_writes_times_as_xsd_date_time() {
-        let mut file = CaseFile::new("file-1", "/path/to/file.txt", "file.txt");
-        file.accessed_time = Some(SystemTime::UNIX_EPOCH);
-        let json = serialize_file(&file);
-
-        let accessed = &json["core:hasFacet"][0]["observable:accessedTime"];
-        assert_eq!(
-            accessed.get("@type").and_then(Value::as_str),
-            Some("xsd:dateTime")
-        );
-        let value = accessed
-            .get("@value")
-            .and_then(Value::as_str)
-            .expect("accessedTime should have a value");
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(value).is_ok(),
-            "{value} should be RFC 3339"
-        );
-    }
-
-    #[test]
     fn serialize_tool_includes_all_fields() {
         let tool = CaseTool::new("tool-1", "hashtree", "1.0.0", "hash-calculator");
         let json = serialize_tool(&tool);
@@ -305,7 +262,7 @@ mod tests {
 
     #[test]
     fn serialize_person_includes_name() {
-        let person = CasePerson::new("person-1", "John Doe").with_given_name("John");
+        let person = CasePerson::new("person-1", "John Doe");
         let json = serialize_person(&person);
 
         assert_eq!(json.get("@id").and_then(Value::as_str), Some("person-1"));
@@ -316,10 +273,6 @@ mod tests {
         assert_eq!(
             json.get("core:name").and_then(Value::as_str),
             Some("John Doe")
-        );
-        assert_eq!(
-            json.get("identity:givenName").and_then(Value::as_str),
-            Some("John")
         );
     }
 }
