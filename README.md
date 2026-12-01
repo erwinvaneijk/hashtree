@@ -136,6 +136,7 @@ apart from a problem running the tool:
 | 12 | The worker thread pool could not be created |
 | 13 | Any other I/O error, such as an unreadable manifest or file |
 | 14 | The manifest was written, but some files or directories could not be read and are missing from it (`--verbose` names them) |
+| 15 | The `old` style cannot store a path that starts with a tab, contains a line break or is blank; use `json` or `case` |
 
 ```bash
 hashtree verify -i hashes.json /path/to/dir
